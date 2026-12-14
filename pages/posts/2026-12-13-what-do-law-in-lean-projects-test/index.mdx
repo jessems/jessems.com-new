@@ -1,0 +1,861 @@
+---
+slug: what-do-law-in-lean-projects-test
+date: '2026-12-13'
+title: 'What do “law in Lean” projects actually catch?'
+description: 'Every type of check that law in Lean projects run, with one Lean-proved finding for each and the code behind it.'
+tags: 'lean, formal-verification, law'
+published: true
+category: ''
+---
+
+<div className="law-findings">
+
+A law that mentions 31 June is easy to flag. A law that prints the same section number twice sounds just as easy, until you notice that someone crossed out the second one.
+
+The [Lean Law Map](https://lszoszk.github.io/lean-law-map/) listed 256 entries across 64 countries on 12 December 2026. I went through the projects and sorted what they check into types. Below is one finding for each type, 25 in all, taken from the repositories themselves. Each one is proved by a Lean theorem in its project, and each comes with the code that proves it. The code is quoted from the repository at a pinned commit. Long lines and skipped lines are marked with `…`, and nothing else is changed. Under each finding, in green, is a fix I guessed at. The fixes are mine, not the projects', and some of them are policy calls for a lawmaker.
+
+Almost every project uses the same pattern. A script (usually Python) reads the official text and writes Lean *data*: strings, lists, records. A small hand-written Lean *checker* is a function that returns `true` or `false`. Each finding is then a theorem saying the checker returns `true` on that data. The proof is often one line, because Lean just runs the checker. Projects that model rules, not text, write the rule by hand and prove things about it instead. A few bits of Lean syntax do most of the work:
+
+- **`by decide`** asks Lean to evaluate a true-or-false claim and accept it if it comes out true.
+- **`by decide +kernel`** does the same, but makes Lean's small trusted core (the kernel) redo the evaluation itself. That is slower, but trusts less code. **`native_decide`** goes the other way: faster, but it trusts the compiler.
+- **`⟨witness, by decide⟩`** proves "there exists": you name the example, and Lean checks it.
+- **`omega`** and **`simp`** prove arithmetic and logical facts for *all* inputs, not just one.
+
+What Lean never checks is the step from the official page to the data, or from the statute to the hand-written rule. If the script misreads the page, Lean proves a true fact about the wrong data. Finding 9 shows that happening.
+
+| Family | Type of check | No. |
+| --- | --- | --- |
+| References | Cited part doesn't exist · Cited law repealed · Silent renumbering · Wrong date in citation · Deemed reading misses · Lost legal basis · Delegation never used | 1–7 |
+| Numbering and text | Duplicate number · Number gap · Unbalanced brackets · Impossible date · Language versions disagree · Amendment replay · Quotation check · Outdated name · Circular definition | 8–17 |
+| Rules | Overlapping rules · Impossible rule · Property for all inputs · Vote count · Deadline already passed | 18–22 |
+| Reasoning | Contradiction · Readings decide the outcome · Priority cycle | 23–25 |
+
+1. *<span className="lf-flag">🇲🇽</span> Mexico · Reference to a missing part*
+
+    **Fraction X of an article that stops at V**
+
+    `LCF art. 26 → “artículo 12, fracción X, de la Ley General de Educación”   /   LGE art. 12: fracciones I–V`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">LCF art. 26: “artículo <del>12, fracción X,</del><ins>[the 2019 article on the education payroll]</ins> de la Ley General de Educación”</span><span className="lf-fix-note">Point the citation at the 2019 law. Which provision took over from the 1993 fraction X is a question for a Mexican lawyer.</span></div>
+
+    The Fiscal Coordination Act's education payroll fund still cites fraction X of article 12 of the General Education Law. That numbering belonged to the 1993 law. In the 2019 law that replaced it, article 12 has five fractions.
+
+    *How it is checked* — A script turns every article into a Lean record (its key, its fractions, whether it is repealed), and every citation into a `Ref`. The hand-written `scanRefs` passes over the references once and sorts the failures into four kinds: target missing, target repealed, fraction repealed, fraction missing. `checkFracs` handles the last two: a cited fraction that is neither repealed nor in the target's list is missing. The theorem states the scan's *whole* output, so `decide +kernel` proves that these two citations fail and that every other citation of the law passes.
+
+    ```lean
+    -- the citations, written by the generator (trimmed)
+    def refs_0 : List MxLaw.Ref := […, { pos := 11, site := "ley-de-coordinacion-fiscal/article:26", citedKey := "12", citedFracs := ["X"] }, { pos := 11, site := "ley-de-coordinacion-fiscal/article:26-a", citedKey := "12", citedFracs := ["X"] }, …]
+
+    def checkFracs (u : Unit) (site citedKey : String) :
+        List String → List (String × String × String) → List (String × String × String) →
+        List (String × String × String) × List (String × String × String)
+      | [], rfr, mfr => (rfr, mfr)
+      | fr :: frs, rfr, mfr =>
+        let rfr' := if u.repealedFracciones.contains fr then (site, citedKey, fr) :: rfr else rfr
+        let mfr' := if !u.repealedFracciones.contains fr && !u.fracciones.contains fr then (site, citedKey, fr) :: mfr else mfr
+        checkFracs u site citedKey frs rfr' mfr'
+
+    theorem scan_eq : scanRefs articles refs = { misplaced := ([] : List (String × String)), repealed := …, repealedFracs := …, missingFracs := [("ley-de-coordinacion-fiscal/article:26", "12", "X"), ("ley-de-coordinacion-fiscal/article:26-a", "12", "X")] } := by decide +kernel
+    ```
+
+    [L_lge.lean ↗](https://github.com/CoyStan/lean-mexican-law/blob/74001bc201cce693e6f9a2a13761327738a13413/MxLaw/Gen/L_lge.lean#L51-L65) · [Checker ↗](https://github.com/CoyStan/lean-mexican-law/blob/74001bc201cce693e6f9a2a13761327738a13413/MxLaw/Basic.lean#L88-L96)
+
+2. *<span className="lf-flag">🇸🇪</span> Sweden · Reference to repealed law*
+
+    **A citation that was stale from the start**
+
+    `Resolution Act (2015:1016) 18:20 → Companies Act (2005:551) 8 kap. 6 §, “har upphävts”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">18:20: “8 kap. 6 § aktiebolagslagen (2005:551)” → <del>the repealed section</del> <ins>[the provision that replaced it], or drop the reference</ins></span><span className="lf-fix-note">The Riksdag would have to choose which. Either way, the citation stops pointing at nothing.</span></div>
+
+    The Resolution Act cites a section of the Companies Act that was repealed a year before the Resolution Act was written.
+
+    *How it is checked* — Every act in force is generated as a Lean catalogue, and each fault is a record with *evidence*. The evidence also carries index hints (act no. 62 in the 2005 catalogue, article no. 223), so the kernel doesn't have to search. It looks up that position, checks that the id there is the one claimed, and then checks two things: the place exists (`valid`) and it is not in force (`!inForce`). A file of about 100 faults is proved by a single theorem, `faults.all Fault.ok = true`. A missing target would fail `valid`, so this proof can't confuse "repealed" with "never existed".
+
+    ```lean
+    def Evidence.check : Evidence → Bool
+      …
+      | .inactive l => l.valid && !l.inForce
+      …
+
+    -- SweLaw/F/F0.lean, one generated fault (trimmed)
+    ⟨"304d61b75fd9", .refToInactive,
+      ⟨SweLaw.S.y2015.cat, 141, "sfs-2015-1016", some 244, "18:20", "st-1", some 0⟩,
+      "8 kap. 6 § aktiebolagslagen (2005:551)",
+      .inactive ⟨SweLaw.S.y2005.cat, 62, "sfs-2005-551", some 223, "8:6", "", none⟩, …⟩
+
+    theorem ok : faults.all Fault.ok = true := by decide +kernel
+    ```
+
+    [Fault.lean ↗](https://github.com/GustavFredrikson/lean-swedish-law/blob/35a4cefb3d9858358a713fc997a5a4baa41755c8/SweLaw/Kernel/Fault.lean#L88-L96) · [The fault ↗](https://github.com/GustavFredrikson/lean-swedish-law/blob/35a4cefb3d9858358a713fc997a5a4baa41755c8/SweLaw/F/F0.lean#L131) · [Theorem ↗](https://github.com/GustavFredrikson/lean-swedish-law/blob/35a4cefb3d9858358a713fc997a5a4baa41755c8/SweLaw/F/F0.lean#L134)
+
+3. *<span className="lf-flag">🇨🇳</span> China · Silent renumbering*
+
+    **Article 15 is now article 16**
+
+    `State Compensation Law art. 19 → “刑事诉讼法第十五条”   /   CPL 1996 art. 15 = CPL 2018 art. 16`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">art. 19: “刑事诉讼法第<del>十五</del><ins>十六</ins>条”</span><span className="lf-fix-note">The old article 15 is, word for word, the current article 16, so the fix is just the number.</span></div>
+
+    The State Compensation Law (2012) cites article 15 of the Criminal Procedure Law: the list of cases in which no one is to be prosecuted. The 2018 revision put a new article 15 on guilty-plea leniency in front of it, and the old text moved to article 16. The citation still resolves, but to a different article.
+
+    *How it is checked* — The project rebuilds the old editions of the cited laws and keeps them next to the current texts. For each citation, the generator picks the edition in force on the day the citing law was promulgated. Two hand-written functions compare the editions. `sameText` checks that article *a* of the old edition is, character for character, article *b* of the current one. `changedText` checks that the same number now holds a different text. Both theorems are proved by `decide +kernel`. The project counts 248 citations like this one. Lean doesn't check that the database texts match the official gazette.
+
+    ```lean
+    def sameText (old new : List Article) (a b : ArtId) : Bool :=
+      match findArticle old a, findArticle new b with
+      | some x, some y => x.full == y.full
+      | _, _ => false
+
+    def changedText (old new : List Article) (a : ArtId) : Bool :=
+      match findArticle old a, findArticle new a with
+      | some x, some y => x.full != y.full
+      | _, _ => false
+
+    /-- 第15条：当时的全文，一字不差就是现行版本的第16条。 -/
+    theorem D_ff8080816f135f46016f1d1b81b01351_vnpc_xss1996_a15_moved_a16 : sameText LeanLawCn.History.Law.H_npc_xss1996.articles LeanLawCn.Corpus.Law.D_ff8080816f135f46016f1d1b81b01351.articles 15 16 = true := by decide +kernel
+
+    /-- 第15条：当时的版本和现行版本都有这一条，全文不同。 -/
+    theorem D_ff8080816f135f46016f1d1b81b01351_vnpc_xss1996_a15_changed : changedText LeanLawCn.History.Law.H_npc_xss1996.articles LeanLawCn.Corpus.Law.D_ff8080816f135f46016f1d1b81b01351.articles 15 = true := by decide +kernel
+    ```
+
+    [The finding ↗](https://github.com/mammut001/lean-law-cn/blob/59f5c63d89dbb85e291e6f53193a739779d5b264/LeanLawCn/Versions/Law/V_2c909fdd678bf17901678bf74c26069f.lean#L43-L47) · [Kernel.lean ↗](https://github.com/mammut001/lean-law-cn/blob/59f5c63d89dbb85e291e6f53193a739779d5b264/LeanLawCn/Kernel.lean#L172-L181)
+
+4. *<span className="lf-flag">🇪🇸</span> Spain · Wrong date in a citation*
+
+    **27 July, for a decree of 27 August**
+
+    `BOE-A-1993-29646 art. 5: «Real Decreto 2398/1977, de 27 de julio»   /   the decree: 27 August 1977`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">«Real Decreto 2398/1977, de 27 de <del>julio</del><ins>agosto</ins>»</span><span className="lf-fix-note">The decree's own date wins over the citation's, assuming the number is the right half.</span></div>
+
+    A Spanish citation names a decree by its number *and* its date, so either one checks the other. In this citation they disagree. The project finds 191 such mismatches among 32,688 dated citations.
+
+    *How it is checked* — Python reads the day and month from each citation, and each cited act's real date from the BOE catalogue. Lean gets one record per cited act: its date, then every citation of it as (citation number, day, month). `fallosCitada` keeps the citations whose day or month is wrong. The theorem gives the exact list of failures, so it also proves that the other four citations of this decree are right. As the project says, Lean doesn't check the extraction.
+
+    ```lean
+    def coincide (f : Dia) (c : CitaFecha) : Bool := c.d == f.d && c.m == f.m
+
+    def fallosCitada (c : Citada) : List (Nat × Fallo) :=
+      (c.citas.filter fun x => !coincide c.fecha x).map fun x => (x.n, .fechaCitaErronea)
+
+    def «BOE-A-1977-23050».citada : Citada := ⟨⟨27, 8⟩, [
+        ⟨946, 27, 8⟩,
+        ⟨948, 27, 8⟩,
+        ⟨950, 27, 8⟩,
+        ⟨1064, 27, 7⟩,
+        ⟨1482, 27, 8⟩]⟩
+
+    theorem «BOE-A-1977-23050».citas : fallosCitada «BOE-A-1977-23050».citada = [
+          (1064, .fechaCitaErronea)] := by
+      decide +kernel
+    ```
+
+    [Texto.lean ↗](https://github.com/IvanPayan/lean-spanish-law/blob/a60746f81751f1c5cbfc442eeec95dae43826b2d/lean/EsLaw/Texto.lean#L45-L48) · [The finding ↗](https://github.com/IvanPayan/lean-spanish-law/blob/a60746f81751f1c5cbfc442eeec95dae43826b2d/lean/EsLaw/Texto/Citadas001.lean#L85-L96)
+
+5. *<span className="lf-flag">🇯🇵</span> Japan · Deemed reading*
+
+    **“Read June 30 as April 30”, in an article that says June 20**
+
+    `施行規則 181条: 第百五十八条第三項中「六月三十日」とあるのは「四月三十日」と…読み替える   /   158条: 「六月二十日」`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">181条: 第百五十八条第三項中「<del>六月三十日</del><ins>六月二十日</ins>」とあるのは「四月三十日」と</span><span className="lf-fix-note">Make the substitution quote what article 158 actually says.</span></div>
+
+    Japanese law often reuses an article with substitutions: where article 158 says X, read Y. Article 181 of the ordinance under the Long-Term Care Insurance Act tells the reader to replace "June 30" in article 158. Article 158 says June 20, so the substitution has nothing to replace. Article 181 is a transitional rule for fiscal year 2000, so the slip affects no one today, and the project says so.
+
+    *How it is checked* — The article texts come from the e-Gov law API and are generated into Lean. `QuoteMismatch` makes two claims: the substituting article contains the quoted phrase, and the target article doesn't. All four theorems are substring checks proved by `native_decide`, which runs compiled code and trusts the compiler. That is a weaker guarantee than `decide +kernel`, and the project prints the extra axiom it adds. The check covers all of article 158, not only paragraph 3.
+
+    ```lean
+    abbrev QuoteMismatch (src tgt : Article) (quote : String) : Prop :=
+      src.text.contains quote = true ∧ tgt.text.contains quote = false
+
+    theorem care_rule_181_quotes_june30 :
+        (getArticle CareRule.articles "181").text.contains "六月三十日" = true := by native_decide
+
+    theorem care_rule_158_has_june20 :
+        (getArticle CareRule.articles "158").text.contains "六月二十日" = true := by native_decide
+
+    theorem care_rule_158_has_no_june30 :
+        (getArticle CareRule.articles "158").text.contains "六月三十日" = false := by native_decide
+
+    theorem care_rule_181_read_across_fails :
+        QuoteMismatch (getArticle CareRule.articles "181") (getArticle CareRule.articles "158") "六月三十日" := by
+      native_decide
+    ```
+
+    [ReadingFaults.lean ↗](https://github.com/JUCK-Kurohasu/law-jp-lean/blob/f59f54f2e5c79074b89df31d620814fb5db45af9/LawJP/ReadingFaults.lean#L65-L78) · [Kernel.lean ↗](https://github.com/JUCK-Kurohasu/law-jp-lean/blob/f59f54f2e5c79074b89df31d620814fb5db45af9/LawJP/Kernel.lean#L63-L66)
+
+6. *<span className="lf-flag">🇵🇱</span> Poland · Lost legal basis*
+
+    **In force, on a basis that lasted five days**
+
+    `Dz.U. 2018 poz. 259 “na podstawie art. 23a ust. 5” of the BOR Act   /   BOR Act repealed 1 Feb 2018`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">ISAP: Dz.U. 2018 poz. 259 — <del>obowiązujący</del> <ins>uchylony z dniem 1 lutego 2018</ins></span><span className="lf-fix-note">Mark the regulation as lapsed in the database. If the ministry still needs it, it can be reissued under the new act.</span></div>
+
+    The Interior Minister issued this regulation under article 23a of the Government Protection Bureau Act, added in January 2018. A few days later the whole act was repealed. The savings clause of the act that replaced it keeps regulations made under about 30 of its provisions, but not article 23a. The official ISAP database still lists the regulation as in force.
+
+    *How it is checked* — From the Sejm's ELI API, the generator writes each regulation as a `Reg` record: its ISAP status and the provisions it was made under. Each basis is marked live, dead, or dead with a transitional last day. `Reg.fault` flags a regulation that ISAP lists as in force while none of its bases is alive on the snapshot day. `decide +kernel` proves the exact list of such regulations in each generated module. The record gives the basis at the level of the whole act. The article 23a detail and the five-day life come from the project's written review, not from the theorem.
+
+    ```lean
+    def Basis.alive (d : Date) (b : Basis) : Bool :=
+      match b.state with
+      | .live => true
+      | _ =>
+        match b.trans with
+        | some t => decide (d ≤ t.lastDay)
+        | none => false
+
+    def Reg.fault (d : Date) (r : Reg) : Bool :=
+      r.status == .inForce && !r.bases.isEmpty && !(r.bases.any (·.alive d))
+
+    -- the regulation, written by the generator
+      { eli := "DU/2018/259", status := .inForce, bases := [{ act := "DU/2001/298", unit := "", state := .actDead }] },
+
+    theorem faults_eq : faults snapshot regs = ["DU/2018/1790", "DU/2018/1888", "DU/2018/2001", "DU/2018/259", "DU/2018/287", "DU/2018/368"] := by decide +kernel
+    ```
+
+    [Basic.lean ↗](https://github.com/mateuszkardas/polish-law-lean/blob/1ab453a056f7ffabddabbf9f0d30ed593b8e289c/lean/PlLaw/Basic.lean#L74-L85) · [The regulation ↗](https://github.com/mateuszkardas/polish-law-lean/blob/1ab453a056f7ffabddabbf9f0d30ed593b8e289c/lean/PlLaw/D1/C0019.lean#L220) · [Theorem ↗](https://github.com/mateuszkardas/polish-law-lean/blob/1ab453a056f7ffabddabbf9f0d30ed593b8e289c/lean/PlLaw/D1/C0019.lean#L313)
+
+7. *<span className="lf-flag">🇵🇱</span> Poland · Delegation never used*
+
+    **A regulation the statute requires, never issued**
+
+    `Emergency Medical Services Act art. 45a: “Minister … określi, w drodze rozporządzenia, maksymalny czas…”   /   regulations issued: 0`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Regulations under art. 45a: <del>0</del> <ins>1 — Rozporządzenie Ministra Zdrowia w sprawie maksymalnego czasu przekazania pacjenta</ins></span><span className="lf-fix-note">The fix is not in the text. The minister has to issue the regulation the statute asks for. The title is invented.</span></div>
+
+    Since 30 May 2025, the Emergency Medical Services Act has required the health minister to set, by regulation, the longest time a hospital may take to accept a patient from an ambulance. On the 10 December 2026 snapshot, no such regulation existed.
+
+    *How it is checked* — Each mandatory delegation is a record: the day it applies from, the regulations that carry it out, and any older regulation kept as a fallback. `Deleg.gap` holds when the delegation applies, nothing carries it out, and nothing covers for it. A general theorem proves that a delegation with no regulation and no fallback is in a gap on every day from the day it applies. `gap_now` then lists all 19 gaps on the snapshot day. The dates were typed in from reading the texts. Lean checks only the step from the dates to the list.
+
+    ```lean
+    def Deleg.gap (d : Date) (x : Deleg) : Bool :=
+      decide (x.liveFrom ≤ d) && !x.implemented d && !x.covered d
+
+    theorem never_issued_gap (x : Deleg) (d : Date) (hi : x.impls = []) (hf : x.fallback = none)
+        (hd : x.liveFrom ≤ d) : x.gap d = true := by
+      simp [Deleg.gap, Deleg.implemented, Deleg.covered, hi, hf, hd]
+
+    def delegs : List Deleg := [
+      { id := "D01",
+        unit := "DU/2006/1410 art:45a",
+        since := some 20250530,
+        seen := 20261210,
+        weak := false,
+        impls := [],
+        fallback := none },
+      …
+
+    theorem gap_now : gapAt snapshot delegs = ["D01", "D02", "D03", "D04", "D05", "D06", "D07", "D08", "D09", "D10", "D11a", "D11b", "D13", "D15", "D16", "D17", "D18", "D20a", "D20b"] := by decide +kernel
+    ```
+
+    [D5Basic.lean ↗](https://github.com/mateuszkardas/polish-law-lean/blob/1ab453a056f7ffabddabbf9f0d30ed593b8e289c/lean/PlLaw/D5Basic.lean#L88-L126) · [Findings.lean ↗](https://github.com/mateuszkardas/polish-law-lean/blob/1ab453a056f7ffabddabbf9f0d30ed593b8e289c/lean/PlLaw/D5/Findings.lean#L10-L17) · [Theorem ↗](https://github.com/mateuszkardas/polish-law-lean/blob/1ab453a056f7ffabddabbf9f0d30ed593b8e289c/lean/PlLaw/D5/Findings.lean#L189)
+
+8. *<span className="lf-flag">🇹🇼</span> Taiwan · Duplicate numbering*
+
+    **The missing eight is a second six**
+
+    `六、七、六、九   →   6, 7, 6, 9`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">六、七、<del>六</del><ins>八</ins>、九</span><span className="lf-fix-note">Relabel one item, and both the duplicate 6 and the gap at 8 go away.</span></div>
+
+    Article 28 of the farmland readjustment implementing rules sets off two checks: a duplicate 6 and a missing 8. One mislabelled item accounts for both.
+
+    *How it is checked* — The generator writes a certificate: the article (`artIdx 28`), two positions in its list of subdivisions (6 and 8), and the label both share (`"1/6"`, paragraph 1, item 6). The checker in `evidenceOk` looks up the article, confirms its number, and checks that both positions carry that label. A general theorem, `dupSub_sound`, proved once for all inputs, turns a passing check into a plain statement: there exist two distinct positions with the same label. Each fault is then proved by `decide +kernel`.
+
+    ```lean
+    -- the certificate, written by the generator
+    def fault_StructuralOther_0001 : Fault :=
+      { kind := .duplicateNumber, srcLaw := "D0060021", srcArt := "28",
+        srcLoc := some { artIdx := 28, artNo := "28" }, …
+        evidence := .dupSub { artIdx := 28, artNo := "28" } 6 8 "1/6" }
+    theorem fault_StructuralOther_0001_ok :
+        fault_StructuralOther_0001.ok law_D0060021 none none = true := by
+      decide +kernel
+
+    -- the checker, in the kernel file
+    | .dupSub artLoc idx1 idx2 dupPath =>
+        (idx1 < idx2) &&
+        match srcLaw.artAt? artLoc.artIdx with
+        | none => false
+        | some a =>
+          (a.no == artLoc.artNo) &&
+          ((a.subs[idx1]?).map Prod.fst == some dupPath) &&
+          ((a.subs[idx2]?).map Prod.fst == some dupPath)
+    ```
+
+    [StructuralOther.lean ↗](https://github.com/yu2001-s/lean-tw-law/blob/d1bbcbf42e73628a99c58bbea100bac313a27ffc/TwLaw/Generated/Faults/StructuralOther.lean#L29-L39) · [Checker ↗](https://github.com/yu2001-s/lean-tw-law/blob/d1bbcbf42e73628a99c58bbea100bac313a27ffc/TwLaw/Kernel/Fault.lean#L122-L129) · [Soundness ↗](https://github.com/yu2001-s/lean-tw-law/blob/d1bbcbf42e73628a99c58bbea100bac313a27ffc/TwLaw/Kernel/Fault.lean#L211-L220)
+
+9. *<span className="lf-flag">🇨🇦</span> Halifax · Duplicate numbering, a false positive*
+
+    **The duplicate that was crossed out**
+
+    `453 section starts   /   452 distinct labels`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Extractor: 79A, <del>79A</del> <ins>(struck through, skip)</ins>, [79D]</span><span className="lf-fix-note">The Charter needs no fix. The extraction script does: struck-through text must be dropped before the count. Then the 453 starts become 452.</span></div>
+
+    The Charter prints 79A twice. The second 79A is struck through and followed by [79D]. The proof is correct about what was extracted, but the extraction dropped the strikethrough.
+
+    *How it is checked* — A script writes the Charter's printed section numbers, in order, as one Lean list of 453 strings. `duplicates` removes repeats, then keeps the labels that occur more than once. Three theorems check, by `decide`, the length, the number of distinct labels, and the exact list of repeats. All three are true. The fault is in the input: the strikethrough never reached the list.
+
+    ```lean
+    def sections : List String :=
+      [ "1", "2", "3", …,
+        "79A", "79B", "79C", "79A", "79D", "80", …, "391" ]
+
+    def duplicates (xs : List String) : List String :=
+      xs.eraseDups.filter (fun x => 1 < (xs.filter (fun y => y == x)).length)
+
+    theorem section_count : sections.length = 453 := by decide
+    theorem distinct_sections : sections.eraseDups.length = 452 := by decide
+    theorem repeated_sections : duplicates sections = ["79A"] := by decide
+    ```
+
+    [Charter.lean ↗](https://github.com/meetr1912/lean-halifax-law/blob/09a67127e881dbbbf6bb41e3c47f8e5f93508ac6/HalifaxLaw/Charter.lean#L77-L85) · [README ↗](https://github.com/meetr1912/lean-halifax-law/blob/09a67127e881dbbbf6bb41e3c47f8e5f93508ac6/README.md#L19)
+
+10. *<span className="lf-flag">🇻🇪</span> Venezuela · Numbering gap*
+
+    **25 missing gazettes, two of them cited**
+
+    `Gaceta Oficial Extraordinaria: … 7039, 7065 …   →   7040–7064 missing   /   cited: 7049, 7055`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Index: … 7039, <ins>7040, 7041 … 7064,</ins> 7065 …</span><span className="lf-fix-note">Add the 25 missing issues to the archive, if they were published. Issues 7049 and 7055 are cited, so at least those two were.</span></div>
+
+    Venezuela numbers its extraordinary Official Gazettes in sequence. In the published index, 7039 is followed by 7065. Yet other gazettes cite decrees as published in issues 7049 and 7055. Across the series since 2012, the project counts 124 gaps and 232 missing numbers. Lean proves the gaps are in the index. Whether those issues were never published, or are just missing from the archive, is a question for the archive.
+
+    *How it is checked* — A script writes the list of published numbers. The hand-written `computeGaps` walks the list in pairs and records every jump bigger than 1 (and at most 60). Three theorems, each by plain `decide`: running `computeGaps` gives exactly the stored list of gaps, the gaps add up to 232 numbers, and an exact list of the citations that point into a gap.
+
+    ```lean
+    def computeGaps : List Nat → List ExtraordinaryGap
+      | a :: b :: rest =>
+          let tail := computeGaps (b :: rest)
+          if 1 < b - a && b - a <= 60 then
+            { prevNum := a, nextNum := b, startNum := a + 1, stopNum := b - 1 } :: tail
+          else
+            tail
+      | _ => []
+
+    -- one of the stored gaps
+      { prevNum := 7039, nextNum := 7065, startNum := 7040, stopNum := 7064 },
+
+    theorem extraordinary_gaps_exact :
+        computeGaps extraordinaryNums2012 = extraordinaryGaps := by
+      decide
+
+    theorem refs_to_unpublished_extraordinary_exact :
+        unpublishedTargets gazetteRefs = [(43453, 7055), (43423, 7055), (43416, 7049), (43416, 7049), …] := by
+      decide
+    ```
+
+    [Basic.lean ↗](https://github.com/igberroteran/lean-venezuelan-law/blob/db4178062a3c41af70c083d39931402c08275ef4/VeLaw/Basic.lean#L133-L141) · [The gap ↗](https://github.com/igberroteran/lean-venezuelan-law/blob/db4178062a3c41af70c083d39931402c08275ef4/VeLaw/Gazettes.lean#L193) · [Theorems ↗](https://github.com/igberroteran/lean-venezuelan-law/blob/db4178062a3c41af70c083d39931402c08275ef4/VeLaw/GazetteProofs.lean#L18-L41)
+
+11. *<span className="lf-flag">🇬🇧</span> United Kingdom · Unbalanced brackets*
+
+    **A bracket that never closes**
+
+    `CTA 2009 s. 1048: “… to the relevant period (see subsection (4D).”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">“… to the relevant period (see subsection (4D)<ins>)</ins>.”</span><span className="lf-fix-note">Close the bracket. Check the printed Act first: the slip may be the website's.</span></div>
+
+    In the revised text of the Corporation Tax Act 2009 on legislation.gov.uk, section 1048 opens a bracket before "see subsection (4D)" and never closes it. The project hasn't checked these slips against the printed Act, so some may be the website's and not the law's.
+
+    *How it is checked* — A script copies each section's whole text into a theorem. `bracketStep` reads one character at a time and tracks three things: whether it is inside quotation marks (brackets inside quoted words don't count), the current depth, and the lowest depth so far. A text is unbalanced if it ends at a depth other than 0, or dips below 0 on the way. A custom tactic, `unbalanced_kernel`, makes the kernel run the scan over the 3,000-character string.
+
+    ```lean
+    def bracketStep : (Bool × Int × Int) → Char → (Bool × Int × Int) := fun (q, d, lo) c =>
+      if c == '“' then (true, d, lo)
+      else if c == '”' then (false, d, lo)
+      else if q then (q, d, lo)
+      else if c == '(' then (q, d + 1, lo)
+      else if c == ')' then (q, d - 1, min lo (d - 1))
+      else (q, d, lo)
+
+    def bracketScanList (l : List Char) : Int × Int :=
+      let (_, d, lo) := l.foldl bracketStep (false, 0, 0)
+      (d, lo)
+
+    def UnbalancedList (l : List Char) : Bool :=
+      let (d, lo) := bracketScanList l
+      d != 0 || lo < 0
+
+    def Unbalanced (s : String) : Bool := UnbalancedList s.toList
+
+    theorem «s. 1048 — unbalanced brackets» :
+        Unbalanced "This section applies if under section 1045 a company is treated as making a trading loss … to the relevant period (see subsection (4D).In subsection (4B) … where tax credit claimed)." = true := by unbalanced_kernel
+    ```
+
+    [Cert.lean ↗](https://github.com/modikalch42-oss/uk-lean-formalation/blob/0f3b8e793dc288939161d452307e853a4a157e3e/lean/UKLaw/Cert.lean#L97-L121) · [The finding ↗](https://github.com/modikalch42-oss/uk-lean-formalation/blob/0f3b8e793dc288939161d452307e853a4a157e3e/lean/UKLaw/Certs/ukpga_2009_4.lean#L380-L384)
+
+12. *<span className="lf-flag">🇨🇭</span> Switzerland · Impossible date*
+
+    **Two days that never come**
+
+    `BS 561.121 § 10: “31. Juni”   /   GL IV G/5/10 Art. 9: “31. September”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">“<del>31.</del><ins>30.</ins> Juni” · “<del>31.</del><ins>30.</ins> September”</span><span className="lf-fix-note">The last day of each month is the likeliest intent. 1 July and 1 October are also possible.</span></div>
+
+    Basel-Stadt’s ordinance says 31 June, and Glarus’s says 31 September. Both months end on the 30th.
+
+    *How it is checked* — The Lean file defines a calendar: leap years, the length of each month, and a date-validity test. Python extracts each date it finds and writes one theorem per finding, with the date as a `Date` record. `decide` evaluates `daysInMonth`. Since 31 is more than 30, the date is invalid and the theorem holds. The year is written as 2024 in both proofs. That's harmless here, because June and September have 30 days in every year.
+
+    ```lean
+    def daysInMonth (y m : Nat) : Nat :=
+      match m with
+      | 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+      | 4 | 6 | 9 | 11 => 30
+      | 2 => if isLeapYear y then 29 else 28
+      | _ => 0
+
+    def isValidDate (d : Date) : Bool :=
+      d.month >= 1 && d.month <= 12 && d.day >= 1 && d.day <= daysInMonth d.year d.month
+
+    theorem proof_CH00606 : verifyFinding (.impossibleDate ⟨"CH00606", ⟨2024, 6, 31⟩⟩) = true := by decide
+    theorem proof_CH00607 : verifyFinding (.impossibleDate ⟨"CH00607", ⟨2024, 9, 31⟩⟩) = true := by decide
+    ```
+
+    [SwissLawAudit.lean ↗](https://github.com/mancap314/swiss-law-audit/blob/357642fa24d48017aa784d08e225eeaaf3d80b6a/lean/SwissLawAudit.lean#L15-L26) · [Proofs_004.lean ↗](https://github.com/mancap314/swiss-law-audit/blob/357642fa24d48017aa784d08e225eeaaf3d80b6a/lean/proofs/Proofs_004.lean#L9-L10) · [README ↗](https://github.com/mancap314/swiss-law-audit/blob/357642fa24d48017aa784d08e225eeaaf3d80b6a/README.md#L49)
+
+13. *<span className="lf-flag">🏴󠁧󠁢󠁷󠁬󠁳󠁿</span> Wales · Language versions disagree*
+
+    **When does “the relevant time” begin?**
+
+    `English: 20 February 2026   /   Welsh: 14 February 2022`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">English: “<del>20 February 2026</del><ins>14 February 2022</ins>” (or the Welsh, the other way)</span><span className="lf-fix-note">Either text could be the wrong one. England's leaseholder protections use 14 February 2022 as their cut-off, which suggests the English text slipped. That is a guess.</span></div>
+
+    Section 117(6)(c) of the Building Safety (Wales) Act gives different dates in its two enacted texts. Both texts have equal legal standing.
+
+    *How it is checked* — A script copies both texts word for word into Lean as strings. A function in Lean, `numerals`, walks along each string one character at a time and collects every run of digits as a number. The theorem says that 2026 occurs a different number of times in the two lists, and so does 2022. `decide +kernel` makes the kernel run the parser on the two actual sentences. No number is typed in by hand.
+
+    ```lean
+    def numerals (s : String) : List Nat :=
+      let rec go : List Char → Nat → Bool → List Nat
+        | [], acc, inNum => if inNum then [acc] else []
+        | c :: cs, acc, inNum =>
+          if c.isDigit then go cs (acc * 10 + (c.toNat - 48)) true
+          else if inNum then acc :: go cs 0 false else go cs 0 false
+      go s.toList 0 false
+
+    def en_buildingSafety_s117_6_c : String := "“the relevant time” means the beginning of 20 February 2026;"
+    def cy_buildingSafety_s117_6_c : String := "ystyr “yr adeg berthnasol” yw dechrau 14 Chwefror 2022;"
+
+    theorem buildingSafety_s117_6_c :
+        (numerals en_buildingSafety_s117_6_c).count 2026 ≠ (numerals cy_buildingSafety_s117_6_c).count 2026 ∧
+        (numerals en_buildingSafety_s117_6_c).count 2022 ≠ (numerals cy_buildingSafety_s117_6_c).count 2022 := by
+      decide +kernel
+    ```
+
+    [Bilingual.lean ↗](https://github.com/PrinceOfWales-1/welsh-law-lean/blob/37dbf1cb9eef07849a4e692e1f21f7f45490f320/lean/WelshLaw/Bilingual.lean#L9-L34)
+
+14. *<span className="lf-flag">🇮🇳</span> India · Amendment replay*
+
+    **Bills lapse. The 2026 edition says they elapse.**
+
+    `Art. 108(1), 1949: “unless the Bill has lapsed”   /   edition of 1 May 2026: “unless the Bill has elapsed”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Art. 108(1): “unless the Bill has <del>elapsed</del><ins>lapsed</ins>”</span><span className="lf-fix-note">Restore the 1949 word. All four early witnesses have it.</span></div>
+
+    Article 108 of the Constitution has never been amended, yet the Government's 2026 edition prints a different word in it. All four early witnesses, including the Gazette of 26 November 1949, have "lapsed".
+
+    *How it is checked* — Each article is stored three ways: the 1949 text, a list of edits, and today's official text. Each edit names its source (an amendment, another instrument, a court, or `.print` when nothing in the law explains it), a date, and an exact splice: at this position, these words become those. `Article.ok` replays the edits on the 1949 text and requires the result to equal today's text exactly. A splice fails if the old words aren't at the stated position. For article 108, the only edit that makes the replay come out right is a `.print` edit. One `decide +kernel` checks every article in the file, and across the Constitution the project replays 710 edits.
+
+    ```lean
+    inductive Source where
+      /-- The Constitution (N-th Amendment) Act -/
+      | amendment (n : Nat)
+      /-- An ordinary Act or Presidential Order that changes the text under a power the Constitution gives -/
+      | instrument (name : String)
+      /-- The print gives back older words after a court struck down the Act that replaced them -/
+      | court (name : String)
+      /-- Nothing in the law explains it: today's print simply differs -/
+      | print
+      deriving Repr, DecidableEq
+
+    def replay : List Edit → Day → Option Text → Option (Option Text)
+      | [], _, t => some t
+      | e :: es, d, t => bif Nat.ble d e.day then (match e.op.run t with | some u => replay es e.day u | none => none) else none
+
+    def ok (a : Article) : Bool :=
+      match replay a.edits 0 a.adopted with
+      | some t => sameText t a.today
+      | none => false
+
+    def a108 : Article where
+      id := "108"
+      …
+      edits := [
+        ⟨.print, "", 20260501, .splice 369 law!"unless the Bill has lapsed " law!"unless the Bill has elapsed "⟩]
+      …
+
+    theorem partV_100_ok : partV_100.all Article.ok = true := by decide +kernel
+
+    theorem gone_108 : a108.speaks 20260501 (law!"unless the Bill has lapsed by reason of a dissolution of the House of the People") = false := by decide +kernel
+    ```
+
+    [History.lean ↗](https://github.com/Kuberwastaken/leanvidhan/blob/975935594953f67d63bd28db667ba424a9fe552f/Leanvidhan/Kernel/History.lean#L23-L101) · [Article 108 ↗](https://github.com/Kuberwastaken/leanvidhan/blob/975935594953f67d63bd28db667ba424a9fe552f/Leanvidhan/Const/PartV_100.lean#L89-L96) · [Findings.lean ↗](https://github.com/Kuberwastaken/leanvidhan/blob/975935594953f67d63bd28db667ba424a9fe552f/Leanvidhan/Findings.lean#L46-L49)
+
+15. *<span className="lf-flag">🇵🇰</span> Pakistan · Quotation check*
+
+    **The right to information is not on the emergency list**
+
+    `Art. 233: “Articles 15, 16, 17, 18, 19, and 24”   /   no “19A”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Art. 233: “Articles 15, 16, 17, 18, 19, <ins>19A,</ins> and 24”</span><span className="lf-fix-note">This one is a policy choice, not a typo. If 19A was left out by accident in 2010, this is the fix.</span></div>
+
+    Article 233 lists the fundamental rights that yield while an emergency is in force. Free speech, Article 19, is on the list. The right to information, Article 19A, added in 2010, is not. Whether that was deliberate is a legal question. That the list leaves it out is a fact about the text, and that is what Lean proves.
+
+    *How it is checked* — Each Article's text is extracted from the official PDF and stored in Lean. Two commands do the checking. `cite … says` searches for the words outside the kernel, then states a theorem with the position it found, which the kernel re-checks with `decide +kernel`. If the words aren't there, the file doesn't compile. `absent … lacks` checks every position in the Article, and a soundness lemma turns that into "the words appear nowhere". Every quotation in the project goes through `cite`.
+
+    ```lean
+    def art233 : Text := law!"(1) Nothing contained in Articles 15, 16, 17, 18, 19, and 24 shall, while a Proclamation of Emergency is in force, …"
+
+    elab_rules : command
+      | `($[$doc:docComment]? cite $n : $a says $q) => do
+        …
+        let some i := findBytes t.words.toUTF8 q.getString.toUTF8
+          | throwErrorAt q "these words are not in {an}"
+        let i := Syntax.mkNumLit (toString i)
+        elabCommand (← `($[$doc:docComment]? theorem $n : Says $a (law!$q) := ⟨$i, by decide +kernel⟩))
+
+    macro_rules
+      | `($[$doc:docComment]? absent $n : $a lacks $q) =>
+        `($[$doc:docComment]? theorem $n : Lacks $a (law!$q) := lacks_sound (by decide +kernel))
+
+    cite speech_listed : art233 says "15, 16, 17, 18, 19, and 24"
+    absent information_unlisted : art233 lacks "19A"
+    ```
+
+    [Faults.lean ↗](https://github.com/rafaym1/pakistan-constitution/blob/9a4f639359a1dd40aa792b61c656434f3b24f8ac/Pakistan/Faults.lean#L59-L62) · [Cite.lean ↗](https://github.com/rafaym1/pakistan-constitution/blob/9a4f639359a1dd40aa792b61c656434f3b24f8ac/Pakistan/Kernel/Cite.lean#L65-L101) · [Text.lean ↗](https://github.com/rafaym1/pakistan-constitution/blob/9a4f639359a1dd40aa792b61c656434f3b24f8ac/Pakistan/Text.lean#L287)
+
+16. *<span className="lf-flag">🇵🇭</span> Philippines · Outdated name*
+
+    **Two directors for one execution**
+
+    `RPC art. 81: “the Director of the Bureau of Corrections”   /   arts. 84, 85: “the Director of Prisons”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Arts. 84, 85: “the Director of <del>Prisons</del><ins>the Bureau of Corrections</ins>”</span><span className="lf-fix-note">Bring the two articles in line with the 1996 rewrite of article 81.</span></div>
+
+    Article 81 of the Revised Penal Code, as rewritten by Republic Act 8177, gives the execution procedure to the Director of the Bureau of Corrections. Articles 84 and 85, on the same procedure, still name the Director of Prisons. Neither has been amended since 1932.
+
+    *How it is checked* — Each article is stored with its amendment history. `cite … at date says` proves the quoted words were in the text on that day. Two theorems, by `decide +kernel`, show that today's Article 81 is the text RA 8177 wrote, and that Articles 84 and 85 have only one version each. Lean doesn't know the two titles name the same office. The project says that comes from outside law.
+
+    ```lean
+    cite art81_bucor : rpc.art81 at 2026-01-01 says "under the authority of the Director of the Bureau of Corrections"
+    cite art84_prisons : rpc.art84 at 2026-01-01 says "such persons as the Director of Prisons may authorized"
+    cite art85_prisons : rpc.art85 at 2026-01-01 says "the Director of Prisons shall order the burial of the body"
+
+    /-- RA 8177 wrote the text of Art. 81 in force today. -/
+    theorem art81_text_is_ra8177 : lawAt rpc.art81 (date! 2026-01-01) = some "ra8177" := by decide +kernel
+
+    /-- Arts. 84 and 85 were not touched after 1932. -/
+    theorem art84_85_never_amended : rpc.art84.history.length = 1 ∧ rpc.art85.history.length = 1 := by
+      decide +kernel
+    ```
+
+    [Fossils.lean ↗](https://github.com/lxsmnsyc/ph-law-lean/blob/ce0a5f8c3c8deac2cc31fe945a1ab5af885a3d47/PhLaw/Findings/Fossils.lean#L226-L237)
+
+17. *<span className="lf-flag">🇹🇼</span> Taiwan · Circular definition*
+
+    **Two terms, each defined by the other**
+
+    `都市更新條例 第3條: 「更新單元」 ↔ 「都市更新事業」`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">「更新單元」: an area where <del>an urban renewal project</del> <ins>reconstruction, rehabilitation or maintenance</ins> can be carried out on its own</span><span className="lf-fix-note">Define one of the two terms without the other, and the loop is broken. The wording is a sketch, not a translation.</span></div>
+
+    Article 3 of the Urban Renewal Act defines "renewal unit" using "urban renewal project", and "urban renewal project" using "renewal unit". The project lists 9 such pairs. Its README adds that some terms can use each other without harm.
+
+    *How it is checked* — Lean parses the article's own list of definitions. `circular` holds when two different terms, neither part of the other, each appear in the other's definition. A general theorem, `circular_no_order`, proves for *any* list of definitions that such a pair can't be put in an order where each term is defined only by terms before it. Each finding is then one `decide +kernel`.
+
+    ```lean
+    def circular (defs : List (Text × Text)) (a b : Text) : Bool :=
+      a != b && !isInfix a b && !isInfix b a &&
+      match defs.lookup a, defs.lookup b with
+      | some da, some db => isInfix b da && isInfix a db
+      | _, _ => false
+
+    theorem circular_no_order {defs : List (Text × Text)} {a b : Text} (h : circular defs a b = true) :
+        ¬ ∃ rank : Text → Nat, ∀ t u d, t ≠ u → defs.lookup t = some d → (defs.lookup u).isSome →
+          isInfix u d = true → rank u < rank t := by
+      …
+
+    /-- 都市更新條例 第 3 條：「更新單元」的定義用到「都市更新事業」，「都市更新事業」的定義又用到「更新單元」 -/
+    theorem c_2f24f40b95 : circular (law_D0070008.defs [(3, 0)]) zh!"更新單元" zh!"都市更新事業" = true := by decide +kernel
+    ```
+
+    [StatuteText.lean ↗](https://github.com/madeyexz/taiwan-law-lean/blob/d6cf2d947faa5e824f0b3e023c284a3a4b74eaa1/TaiwanLaw/StatuteText.lean#L337-L360) · [The finding ↗](https://github.com/madeyexz/taiwan-law-lean/blob/d6cf2d947faa5e824f0b3e023c284a3a4b74eaa1/TaiwanLaw/StatuteFaults/Part1.lean#L1252-L1253)
+
+18. *<span className="lf-flag">🇺🇸</span> Texas · Overlapping rules*
+
+    **One theft, two possible charges**
+
+    `Class C misdemeanor   /   State jail felony`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">§ 31.03(e)(1): “the value of the property stolen is less than $100<ins>, except as provided by Subdivision (4)</ins>”</span><span className="lf-fix-note">The courts already allow either charge. An exception clause would just say which one wins.</span></div>
+
+    Steal a firearm worth $50 and two parts of Texas Penal Code § 31.03(e) apply. Under (e)(1), value alone makes it a Class C misdemeanor. Under (e)(4)(C), the fact that it's a firearm makes it a state jail felony. The courts allow either charge, so the overlap is real but not a drafting error.
+
+    *How it is checked* — Each paragraph of § 31.03(e) is a function from a `Facts` record (value in cents, kind of property, prior convictions…) to `Bool`, and `applies` gathers them by grade. The overlap is an existence claim. The proof gives one witness, `{ value := 50_00, device := some {} }`, and `by decide` evaluates both rules on it. The same file proves, for every set of facts, that `grade` picks the highest grade the text gives, using `simp` and `omega`. A second theorem encodes *Earls v. State*: the State may charge either grade, but not Class A.
+
+    ```lean
+    def e1 (f : Facts) : Bool := f.value < 100_00          -- (e)(1): under $100
+    def e4C (f : Facts) : Bool := f.device.any (·.isFirearm)   -- (e)(4)(C): a firearm
+
+    def applies (f : Facts) : Grade → Bool
+      | .classC => e1 f
+      | .stateJail => e4A f || e4B f || e4C f || e4D f || …
+      …
+
+    theorem e_gives_two_grades :
+        ∃ f : Facts, applies f .classC = true ∧ applies f .stateJail = true :=
+      ⟨{ value := 50_00, device := some {} }, by decide⟩
+
+    theorem state_may_charge_either :
+        gradeAsCharged { value := 50_00, device := some {} } .classC = some .classC ∧
+        gradeAsCharged { value := 50_00, device := some {} } .stateJail = some .stateJail ∧
+        gradeAsCharged { value := 50_00, device := some {} } .classA = none := by decide
+    ```
+
+    [Theft.lean · rules ↗](https://github.com/neopunisher/texas-law-lean/blob/d8a51b39a7178030b680ff3976b0c52322d53a4e/TxLaw/Rules/Theft.lean#L402-L409) · [Overlap ↗](https://github.com/neopunisher/texas-law-lean/blob/d8a51b39a7178030b680ff3976b0c52322d53a4e/TxLaw/Rules/Theft.lean#L561-L567) · [Charging rule ↗](https://github.com/neopunisher/texas-law-lean/blob/d8a51b39a7178030b680ff3976b0c52322d53a4e/TxLaw/Rules/Theft.lean#L587-L593)
+
+19. *<span className="lf-flag">🇵🇰</span> Pakistan · Impossible rule*
+
+    **Results due before the election**
+
+    `Art. 224(1): poll “within … sixty days immediately following” the end of term   /   results “not later than fourteen days before that day”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Art. 224(1): results “not later than fourteen days <del>before that day</del><ins>after the polling day</ins>”</span><span className="lf-fix-note">The 2010 amendment flipped “preceding” to “following”. Flipping the results deadline to match makes the clause possible to obey.</span></div>
+
+    In 2010 the Eighteenth Amendment changed "preceding" to "following" in Article 224(1) but kept "before that day". The only day the clause names is the end of the Assembly's term. So the results must be declared 14 days before the term ends, for an election held after it ends. Courts read around it, but the clause as written can't be obeyed.
+
+    *How it is checked* — The author writes the clause by hand as a `structure` of four inequalities over three day numbers: end of term, poll, results. `omega`, a decision procedure for linear arithmetic on whole numbers, proves that no three numbers satisfy all four. The 1973 clause gets the same treatment, and an explicit witness (term ends on day 100, poll on day 50, results on day 80) shows that it could be obeyed. Lean checks that the quoted words are in the official text. The translation into inequalities is the author's own.
+
+    ```lean
+    structure Rule224_1 (T poll result : Nat) : Prop where
+      following : T ≤ poll            -- held within sixty days immediately following the day …
+      within : poll ≤ T + 60
+      counted : poll ≤ result         -- results come after the poll
+      declared : result + 14 ≤ T      -- … declared not later than fourteen days before that day
+
+    theorem rule224_1_unsatisfiable : ¬ ∃ T poll result, Rule224_1 T poll result := by
+      rintro ⟨T, poll, result, h⟩
+      have := h.following; have := h.counted; have := h.declared
+      omega
+
+    structure Rule224_1_1973 (T poll result : Nat) : Prop where
+      preceding : T ≤ poll + 60 ∧ poll < T
+      counted : poll ≤ result
+      declared : result + 14 ≤ T
+
+    theorem rule224_1_1973_satisfiable : ∃ T poll result, Rule224_1_1973 T poll result :=
+      ⟨100, 50, 80, ⟨by omega, by omega⟩, by omega, by omega⟩
+    ```
+
+    [Elections.lean ↗](https://github.com/bharara/lean-pakistan-constitution/blob/d2f8895e8a1a697a7e9db9d50d68e61ffe7785a0/LeanPK/Semantics/Elections.lean#L23-L49)
+
+20. *<span className="lf-flag">🇫🇷</span> France · A property for every income*
+
+    **Earn one more euro, pay 1.011 euros**
+
+    `CDHR, single filer, R from 298,000 € to 330,000 €   →   +1 € income = +1.011 € tax`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">CDHR phase-in: +1 € income = +<del>1.011 €</del> <ins>at most 1.000 €</ins> tax</span><span className="lf-fix-note">For example, widen the phase-in band or lower its rate, so that no extra euro of income costs more than one euro in tax.</span></div>
+
+    France's new minimum tax on high incomes (the CDHR, CGI art. 224) phases in between 250,000 and 330,000 euros. Take a single person whose income is all flat-taxed investment income. The project proves that across the upper part of that band, each extra euro of income costs 1.011 euros in tax.
+
+    *How it is checked* — The tax is a hand-written function that counts in ten-thousandths of a euro, so there's no rounding. The theorem covers *every* income R in the band, not a set of test points. A lemma first shows that inside the band the total tax is a simple linear formula. `omega` then works out the difference between R + 1 and R. The scenario (single, no dependants, only investment income) and the model's reading of article 224 are the author's choices.
+
+    ```lean
+    def cdhrTT (sit : SituationCDHR) (R : Nat) (impotRetenuTT : Nat) (nbPersonnesACharge : Nat) : Nat :=
+      if R ≤ seuilEntree sit then 0
+      else cibleCDHRTT sit R - (impotRetenuTT + majorationCDHRTT sit nbPersonnesACharge)
+
+    def totalTaxPurePFUWithCDHRTT (sit : SituationCDHR) (R : Nat) : Nat :=
+      let irCehr := impotRetenuPurePFUTT sit R
+      irCehr + cdhrTT sit R irCehr 0 + R * 1860
+
+    theorem cdhr_pfu_combined_marginal_101_1pct_celib (R : Nat) (hlo : 298000 ≤ R) (hhi : R < 330000) :
+        totalTaxPurePFUWithCDHRTT .celibataire (R + 1) - totalTaxPurePFUWithCDHRTT .celibataire R = 10110 := by
+      have htotal : ∀ r : Nat, 298000 ≤ r → r ≤ 330000 →
+          totalTaxPurePFUWithCDHRTT .celibataire r = (r - 250000) * 8250 + r * 1860 := by
+        …
+      rw [htotal (R + 1) (by omega) (by omega), htotal R hlo (by omega)]
+      omega
+    ```
+
+    [CDHR.lean · rule ↗](https://github.com/benfavre/impots-lean/blob/e3d9a054309dbe26e45e4223112d73fe6ba81854/lean/ImpotsLean/Rules/CDHR.lean#L120-L149) · [Theorem ↗](https://github.com/benfavre/impots-lean/blob/e3d9a054309dbe26e45e4223112d73fe6ba81854/lean/ImpotsLean/Rules/CDHR.lean#L333-L348)
+
+21. *<span className="lf-flag">🇨🇦</span> Montréal · Vote count*
+
+    **Unanimous, and still one vote short**
+
+    `43 yes, 0 no, 22 not voting   →   s. 86.1: passes   /   s. 85.5 (25 months): fails`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">s. 85.5: two thirds <del>of the members of the council</del> <ins>of the votes cast</ins></span><span className="lf-fix-note">Only if the two rules were meant to match. The stricter rule for long takeovers may be deliberate, and then there's nothing to fix.</span></div>
+
+    Montréal's Charter uses two different two-thirds rules. Section 86.1 needs two thirds of the votes cast. Section 85.5, for the city taking over a borough power for more than 24 months, needs two thirds of all council members. With 65 members, a unanimous 43–0 vote passes the first test and falls one short of the 44 the second needs.
+
+    *How it is checked* — Each section is a predicate on a tally (yes, no, didn't vote). Two thirds is written without fractions, as 2 × denominator ≤ 3 × yes. `simp` evaluates both predicates on the concrete tally. Another theorem in the file describes exactly which tallies the two tests disagree on.
+
+    ```lean
+    def twoThirds (yes denominator : Nat) : Prop :=
+      0 < denominator ∧ 2 * denominator ≤ 3 * yes
+
+    def boroughPowerVote (t : Tally) (priorMonths addedMonths : Nat) : Prop :=
+      if priorMonths + addedMonths ≤ 24 then t.members < 2 * t.yes
+      else twoThirds t.yes t.members
+
+    def rightsCharterVote (t : Tally) : Prop := twoThirds t.yes t.cast
+
+    theorem unanimous_cast_can_fall_short :
+        let t : Tally := ⟨43, 0, 22⟩
+        rightsCharterVote t ∧ ¬ boroughPowerVote t 0 25 := by
+      simp [rightsCharterVote, boroughPowerVote, twoThirds, Tally.members, Tally.cast]
+    ```
+
+    [Governance.lean ↗](https://github.com/hristovassilev/lean-montreal-law/blob/286f1991605b0e12c88ec3b1fe18c8ef0dbaf7cb/MontrealLaw/Governance.lean#L23-L93)
+
+22. *<span className="lf-flag">🇮🇹</span> Italy · Deadline already passed*
+
+    **Apply by 1 April 2021. Published 17 November 2021.**
+
+    `DPCM 30 dicembre 2020, n. 196, art. 3(1): “entro il 1° aprile 2021”   /   Gazzetta Ufficiale: 17 November 2021`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">art. 3(1): “entro il <del>1° aprile 2021</del><ins>sessantesimo giorno dalla pubblicazione nella Gazzetta Ufficiale</ins>”</span><span className="lf-fix-note">Tie the deadline to publication, so that it can never pass before the decree appears.</span></div>
+
+    A decree on grants for the sports sector gave applicants a deadline that had already passed seven months before the decree appeared in the official gazette. The project grades this finding "probable", not "certain".
+
+    *How it is checked* — This is the simplest check on the list. Python finds the deadline in the article and the publication date on Normattiva, and writes both as yyyymmdd numbers. Lean proves the first is smaller. Anything that could go wrong is in the extraction. The README calls this its weakest class: 16 of 22 were correct in a hand-read sample.
+
+    ```lean
+    def scadutoAllaPubblicazione (termine pubblicazione : Nat) : Bool := termine < pubblicazione
+
+    /-- E00790: decreto del presidente del consiglio dei ministri 2020-12-30 n. 196, art_3__para_1: termine gia' scaduto alla pubblicazione -/
+    theorem r_E00790 : scadutoAllaPubblicazione 20210401 20211117 = true := by decide +kernel
+    ```
+
+    [Testo.lean ↗](https://github.com/dg996/dvns-law/blob/0c6524680b155b730f91d0dabf8e101d3e83c64d/DvnsLean/Testo.lean#L39-L40) · [The finding ↗](https://github.com/dg996/dvns-law/blob/0c6524680b155b730f91d0dabf8e101d3e83c64d/DvnsLean/Reperti/Testo.lean#L43-L44)
+
+23. *<span className="lf-flag">🇲🇽</span> Mexico · Contradiction*
+
+    **A two-year term and a four-year term for the same office**
+
+    `Const. art. 94: “se renovará cada dos años de manera rotatoria”   /   art. 97: “Cada cuatro años, el Pleno elegirá”`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Art. 97: <del>“Cada cuatro años, el Pleno elegirá de entre sus miembros al Presidente…”</del></span><span className="lf-fix-note">Delete the sentence, or make it refer to article 94. The 2024 reform changed one article and missed the other.</span></div>
+
+    The judicial reforms of 2024 and 2026 made the Supreme Court presidency rotate every two years, by number of votes in the judicial election. Article 97, untouched since 1994, still has the Court elect its president every four years.
+
+    *How it is checked* — First, `decide +kernel` checks that the quoted words are in the extracted Constitution. Each article then becomes a `Regla`: a term length and a way of choosing. The theorem says no presidency can satisfy both. The proof derives 2 = 4. The file also proves that article 94 was amended later, so *lex posterior* would favour it.
+
+    ```lean
+    theorem art94_dice_dos_anios :
+        art94_p3.dice (txt!"La presidencia de la Corte se renovará cada dos años de manera rotatoria") = true := by
+      decide +kernel
+    …
+    theorem art97_dice_cuatro_anios :
+        art97_presidencia.dice (txt!"Cada cuatro años, el Pleno elegirá de entre sus miembros") = true := by
+      decide +kernel
+    …
+    def art94 : Regla := ⟨2, .rotacionPorVotacionPopular⟩
+    def art97 : Regla := ⟨4, .eleccionDelPleno⟩
+    …
+    abbrev Cumple (r : Regla) (p : Presidencia) : Prop :=
+      p.fin - p.inicio = r.periodoAnios ∧ p.mecanismo = r.mecanismo
+
+    theorem art94_art97_inconsistentes : ¬ ∃ p : Presidencia, Cumple art94 p ∧ Cumple art97 p := by
+      intro ⟨p, ⟨hp94, _⟩, ⟨hp97, _⟩⟩
+      have h : (2 : Nat) = 4 := hp94.symm.trans hp97
+      exact absurd h (by decide)
+    ```
+
+    [PresidenciaSCJN.lean ↗](https://github.com/AlejoReyna/LEANstitucion_Mexicana/blob/f8615aab3cc75d3bb4838b261b5b3c104f424289/Leanstitucion/Hallazgos/PresidenciaSCJN.lean#L27-L76)
+
+24. *<span className="lf-flag">🇪🇺</span> EU · Readings decide the outcome*
+
+    **Keep the logs, or erase them?**
+
+    `AI Act art. 26(6): keep logs for at least six months   /   GDPR art. 17(1): erase without undue delay`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">AI Act art. 26(6): “… for at least six months<ins>; Article 17(1) of Regulation (EU) 2016/679 shall not apply to those logs during that period</ins>”</span><span className="lf-fix-note">Settle the deciding parameter in the text. This picks keeping the logs. The legislature could just as well pick the other outcome.</span></div>
+
+    Each provision defers to the other. Article 26(6) applies unless Union law, in particular data-protection law, provides otherwise. Article 17(3)(b) lifts the duty to erase where Union law requires the data to be kept. The project turns four open questions into yes/no parameters, which gives 16 readings. Read literally, the two duties collide. Under every reading the author counts as admissible, they don't collide, but two outcomes remain, and a single parameter decides which one applies.
+
+    *How it is checked* — The outcome is a hand-written table, `folge`, from a reading to "keep", "erase" or "conflict". With only 16 readings, each theorem is proved by splitting into cases and evaluating (`cases … <;> rfl`). The last theorem is the important one: no single outcome holds under every admissible reading. Whether the table matches the articles is, as the file says, not a mathematical question.
+
+    ```lean
+    def folge (x : Lesart) : Folge :=
+      match x.v, x.a with
+      | false, false => .konflikt                          -- keine Norm weicht
+      | true,  false => .loeschen                          -- KI-VO weicht, 17(1) gilt
+      | false, true  => .aufbewahren                       -- 17(3)(b) greift, 26(6) gilt
+      | true,  true  => if x.t then .aufbewahren else .loeschen  -- Zirkel, T entscheidet
+
+    theorem woertlich_kollision : ∀ t j : Bool, kollision ⟨false, false, t, j⟩ = true := by
+      intro t j; cases t <;> cases j <;> rfl
+
+    theorem zulaessig_keine_kollision : ∀ t j : Bool, kollision ⟨true, true, t, j⟩ = false := by
+      intro t j; cases t <;> cases j <;> rfl
+
+    theorem keine_eindeutige_folge : ¬ ∃ o : Folge, ∀ t j : Bool, folge ⟨true, true, t, j⟩ = o := by
+      intro ⟨o, h⟩
+      exact absurd ((h false false).trans (h true false).symm) (by decide)
+    ```
+
+    [KonfliktLesarten.lean ↗](https://github.com/MaCeeeee/konflikt-lesarten/blob/2955b8d7cf70847d6d8811b0ad0f82c57b737dc4/KonfliktLesarten.lean#L71-L126)
+
+25. *<span className="lf-flag">🇨🇳</span> China · Priority cycle*
+
+    **A ranking the rules rule out**
+
+    `Civil Code art. 414 (registered beats unregistered)   +   art. 415 (earlier registration or delivery first)`
+
+    <div className="lf-fix"><span className="lf-fix-label">Guessed fix</span><span className="lf-fix-diff">Art. 415: <ins>“An unregistered mortgage ranks after a pledge that has been delivered.”</ins></span><span className="lf-fix-note">Add a rule for the case the two articles don't cover between them. Then no ranking can come back around to itself.</span></div>
+
+    Take an unregistered mortgage and a pledge that has already been delivered. Suppose the mortgage ranks above the pledge. A mortgage registered the day after delivery ranks below the pledge under art. 415, and above the unregistered mortgage under art. 414. Then the unregistered mortgage ranks above itself. So no consistent ranking can put it ahead of the pledge.
+
+    *How it is checked* — This is a proof about every possible ranking, not a test on examples. The articles are predicates on a claim record (kind, registration time, delivery time). The theorem takes *any* relation `R` that is irreflexive and transitive and respects arts. 414 and 415. The proof builds the hypothetical mortgage registered one step after delivery, chains the three comparisons, and reaches `R mUnreg mUnreg`, which irreflexivity forbids. The predicate's name says it is the literal reading of art. 415.
+
+    ```lean
+    theorem art415_acyclic_closure_forbids_unreg_over_pledge
+        (R : SecurityClaim → SecurityClaim → Prop)
+        (hIrrefl : ∀ x, ¬ R x x)
+        (hTrans : ∀ x y z, R x y → R y z → R x z)
+        (h414 : ∀ x y, Art414StrictPriority x y → R x y)
+        (h415 : ∀ x y, Art415LiteralTimePriority x y → R x y)
+        (mUnreg p : SecurityClaim)
+        (hMKind : isRegistrableKind mUnreg.kind = true)
+        (hMUnreg : mUnreg.regTime = none)
+        (hPKind : p.kind = .chattelPledge)
+        (tDeliv : Timestamp)
+        (hPDeliv : p.delivTime = some tDeliv) :
+        ¬ R mUnreg p := by
+      intro hMuP
+      let mFuture : SecurityClaim := {
+        …
+        kind := .chattelMortgage
+        …
+        contractTime := tDeliv + 1
+        regTime := some (tDeliv + 1)
+        …
+      }
+      have hPMf : R p mFuture := by
+        apply h415
+        right
+        exact ⟨hPKind, rfl, tDeliv, tDeliv + 1, hPDeliv, rfl, Nat.lt_succ_self tDeliv⟩
+      have hMfMu : R mFuture mUnreg := by
+        apply h414
+        refine ⟨rfl, hMKind, Or.inr ⟨rfl, hMUnreg⟩⟩
+      have hCycle : R mUnreg mUnreg := hTrans _ _ _ (hTrans _ _ _ hMuP hPMf) hMfMu
+      exact hIrrefl mUnreg hCycle
+    ```
+
+    [ConflictsAndParadoxes.lean ↗](https://github.com/vespertinewater/PRCLaw/blob/b350654d85a77902c4875c4c96e4a9c7cc7cda82/PRCLaw/ConflictsAndParadoxes.lean#L159-L197)
+
+Not every check looks for errors in the law. Many projects also test the checker. They audit the trust base, so that the build fails if a proof uses `sorry` or an unexpected axiom. They plant faults on purpose, and a negative control must reject them: leanvidhan's replay rejects 2,955 of 2,974 mutated edits. They read samples by hand to estimate precision. And they keep logs of findings that turned out to be wrong.
+
+One family is missing on purpose: small wording slips, such as a wrong character or a repeated word. Projects find these with scripts or language models, and I didn't find one proved in Lean.
+
+The question I now ask when I see a count of “errors in the law” is: what exactly did the checker prove? In Halifax it proved that a label appeared twice in a list. In Wales it proved that two versions of the same provision gave different years. Only one of those problems survives a look at the page. Lean can't make that distinction. That depends on what the script fed it.
+
+</div>

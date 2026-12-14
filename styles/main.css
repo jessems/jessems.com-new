@@ -63,3 +63,116 @@ img.next-image {
 .nav-line .nav-link {
   color: #69778c;
 }
+
+/* Post: what-do-law-in-lean-projects-test */
+.law-findings {
+  --lf-rule: #d4d9e2;
+  --lf-num: #5a6f92;
+  --lf-label: #0f766e;
+  --lf-err-bg: #fff7ed;
+  --lf-err-border: #f59e0b;
+  --lf-err-fg: #9a3412;
+}
+html.dark .law-findings {
+  --lf-rule: #35435b;
+  --lf-num: #8fa8cd;
+  --lf-label: #80dfce;
+  --lf-err-bg: #1b263c;
+  --lf-err-border: #f4b574;
+  --lf-err-fg: #ffdaac;
+}
+.law-findings > ol {
+  list-style: none;
+  padding: 0;
+  margin-left: 0;
+  counter-reset: finding;
+}
+.law-findings > ol > li {
+  position: relative;
+  margin: 0;
+  padding: 1.7rem 0 1.7rem clamp(2.4rem, 8vw, 4rem);
+  border-top: 1px solid var(--lf-rule);
+  counter-increment: finding;
+}
+.law-findings > ol > li::before {
+  content: counter(finding, decimal-leading-zero);
+  position: absolute;
+  left: 0;
+  top: 1.7rem;
+  color: var(--lf-num);
+  font: 500 1.15rem/1.4 ui-monospace, monospace;
+}
+.law-findings > ol > li > p { margin: .65rem 0 0; }
+.law-findings > ol > li > p:first-child { margin: 0; }
+.law-findings > ol > li > p:first-child em {
+  color: var(--lf-label);
+  font-style: normal;
+  font-weight: 600;
+  font-size: .76rem;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.law-findings > ol > li > p > strong:only-child { font-size: 1.28rem; line-height: 1.3; }
+.law-findings > ol > li p:not(:first-child) > em:first-child { color: var(--lf-label); }
+/* the error itself: a paragraph that is only a code span */
+.law-findings > ol > li > p > code:only-child {
+  display: block;
+  padding: .7rem 1rem;
+  border-left: 3px solid var(--lf-err-border);
+  border-radius: 0;
+  background: var(--lf-err-bg);
+  color: var(--lf-err-fg);
+  font-size: .94rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+/* guessed correction under each finding */
+.law-findings {
+  --lf-fix-bg: #f0fdf4; --lf-fix-border: #16a34a; --lf-fix-label: #15803d;
+  --lf-del-bg: #fee2e2; --lf-del-fg: #b91c1c; --lf-ins-bg: #bbf7d0; --lf-ins-fg: #14532d;
+}
+html.dark .law-findings {
+  --lf-fix-bg: #12261c; --lf-fix-border: #4ade80; --lf-fix-label: #86efac;
+  --lf-del-bg: #4c1d1d; --lf-del-fg: #fca5a5; --lf-ins-bg: #14532d; --lf-ins-fg: #dcfce7;
+}
+.law-findings .lf-fix {
+  margin: .35rem 0 0;
+  padding: .7rem 1rem;
+  border-left: 3px solid var(--lf-fix-border);
+  background: var(--lf-fix-bg);
+}
+.law-findings .lf-fix-label {
+  display: block;
+  margin-bottom: .3rem;
+  color: var(--lf-fix-label);
+  font-size: .7rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase;
+}
+.law-findings .lf-fix-label::before { content: "✎ "; }
+.law-findings .lf-fix-diff {
+  display: block;
+  font: .94rem/1.7 ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+.law-findings .lf-fix del {
+  background: var(--lf-del-bg); color: var(--lf-del-fg);
+  text-decoration: line-through 2px; padding: .05em .2em; border-radius: 3px;
+}
+.law-findings .lf-fix ins {
+  background: var(--lf-ins-bg); color: var(--lf-ins-fg);
+  text-decoration: none; font-weight: 700; padding: .05em .2em; border-radius: 3px;
+}
+.law-findings .lf-fix-note {
+  display: block; margin-top: .35rem;
+  font-size: .86rem; line-height: 1.5; opacity: .8;
+}
+.law-findings > ol > li > p:last-child a { font-size: .87rem; text-underline-offset: .22em; }
+.law-findings pre { font-size: .8rem; }
+.law-findings .lf-flag {
+  display: inline-block;
+  margin-right: .4rem;
+  font-size: 1.4rem;
+  line-height: 1;
+  letter-spacing: 0;
+  vertical-align: -0.22em;
+}

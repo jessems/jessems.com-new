@@ -1,10 +1,23 @@
 const gatsbyBlogPostRedirects = require('./scripts/gatsbyBlogPostRedirects.json');
 const gatsbyGenericRedirects = require('./scripts/gatsbyGenericRedirects.json');
 const { initOpenNextCloudflareForDev } = require('@opennextjs/cloudflare');
+const { getHighlighter, BUNDLED_LANGUAGES } = require('shiki');
+
+// Lean 4 is not among shiki 0.14's bundled languages; load the grammar from lib/shiki.
+const lean4Grammar = require('./lib/shiki/lean4.tmLanguage.json');
+const extraLanguages = [
+	{ id: 'lean', scopeName: 'source.lean4', aliases: ['lean4'], grammar: lean4Grammar }
+];
 
 const withNextra = require('nextra')({
 	theme: 'nextra-theme-blog',
-	themeConfig: './theme.config.js'
+	themeConfig: './theme.config.js',
+	mdxOptions: {
+		rehypePrettyCodeOptions: {
+			getHighlighter: options =>
+				getHighlighter({ ...options, langs: [...BUNDLED_LANGUAGES, ...extraLanguages] })
+		}
+	}
 	// optional: add `unstable_staticImage: true` to enable Nextra's auto image import
 });
 
